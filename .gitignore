@@ -16,6 +16,13 @@ __pycache__/
 # Local settings
 settings.local.json
 
+# Pytest
+.pytest_cache/
+
+# Test output
+test_out.txt
+test_err.txt
+
 # OS
 Thumbs.db
 Desktop.ini

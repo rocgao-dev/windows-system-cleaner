@@ -1,3 +1,4 @@
+# AI生成
 #!/usr/bin/env python3
 """Windows 系统垃圾清理工具
 
@@ -71,8 +72,7 @@ from cleaner.browser_caches import (
 from cleaner.app_caches import (
     clean_bilibili_cache, clean_baidunetdisk_cache,
 )
-
-
+from cleaner.download_migrate import clean_download_migrate
 # 定义所有清理模块
 MODULES = [
     # (name, label, function, kwargs)
@@ -124,6 +124,9 @@ MODULES = [
     # ---- 应用缓存（v2.0） ----
     ("bilibili", "Bilibili 缓存", clean_bilibili_cache, {}),
     ("baidunetdisk", "百度网盘缓存", clean_baidunetdisk_cache, {}),
+
+    # ---- 系统优化（v2.3） ----
+    ("dl_migrate", "下载路径迁移到D盘", clean_download_migrate, {}),
 ]
 
 
@@ -183,7 +186,6 @@ def parse_args():
         "--list-modules", action="store_true",
         help="列出所有可用的清理模块",
     )
-
     return parser.parse_args()
 
 
@@ -199,6 +201,7 @@ def list_modules():
         ("WPS Office", ["wps_backup", "wps_logs", "wps_cache", "wps_recent", "wps_temp", "wps_recovery", "wps_cloud"]),
         ("开发者缓存", ["pip_cache", "npm_cache", "yarn_cache", "huggingface", "ollama", "nuget"]),
         ("应用缓存", ["bilibili", "baidunetdisk"]),
+        ("系统优化", ["dl_migrate"]),
     ]
 
     mod_map = {m[0]: m[1] for m in MODULES}
@@ -269,7 +272,7 @@ def main():
 
     # 打印标题
     print("=" * 60)
-    print("  Windows 系统垃圾清理工具 v2.1")
+    print("  Windows 系统垃圾清理工具 v2.3")
     print("=" * 60)
 
     # 检查管理员权限
