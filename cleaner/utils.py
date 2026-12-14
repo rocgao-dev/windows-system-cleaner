@@ -8,23 +8,72 @@ import ctypes
 import logging
 from datetime import datetime, timedelta
 
+from .safety import check_target, is_reparse_point
+
+# ---------------------------------------------------------------------------
+# 日志：固定在脚本目录，并做大小轮转
+# ---------------------------------------------------------------------------
+# 原来用相对路径 "cleaner.log"，日志位置取决于工作目录，从别的目录调用时
+# 会散落到各处；且从不轮转，实测一个日志能涨到 34MB。这里改为：
+#   - 始终写在项目根目录（cleaner/ 的上一级）
+#   - 超过 5MB 自动轮转为 cleaner.log.1 / .2
+LOG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cleaner.log"
+)
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 2
+
+
+def rotate_log(path=LOG_PATH, max_bytes=LOG_MAX_BYTES, backups=LOG_BACKUPS):
+    """日志超过阈值时轮转，避免无限增长"""
+    try:
+        if not os.path.exists(path) or os.path.getsize(path) <= max_bytes:
+            return False
+        for i in range(backups - 1, 0, -1):
+            src, dst = f"{path}.{i}", f"{path}.{i + 1}"
+            if os.path.exists(src):
+                if os.path.exists(dst):
+                    os.remove(dst)
+                os.replace(src, dst)
+        oldest = f"{path}.1"
+        if os.path.exists(oldest):
+            os.remove(oldest)
+        os.replace(path, oldest)
+        return True
+    except OSError:
+        return False
+
+
+rotate_log()
+
 # 设置日志
 logger = logging.getLogger("cleaner")
 logger.setLevel(logging.DEBUG)
+logger.propagate = False
 
-# 控制台输出
-console_handler = logging.StreamHandler(sys.stdout)
-console_handler.setLevel(logging.INFO)
-console_formatter = logging.Formatter("%(message)s")
-console_handler.setFormatter(console_formatter)
-logger.addHandler(console_handler)
+# 避免重复运行（测试/重复导入）时叠加 handler
+if not logger.handlers:
+    # 控制台输出
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(logging.INFO)
+    console_formatter = logging.Formatter("%(message)s")
+    console_handler.setFormatter(console_formatter)
+    logger.addHandler(console_handler)
 
-# 文件日志
-file_handler = logging.FileHandler("cleaner.log", encoding="utf-8")
-file_handler.setLevel(logging.DEBUG)
-file_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
-file_handler.setFormatter(file_formatter)
-logger.addHandler(file_handler)
+    # 文件日志
+    file_handler = logging.FileHandler(LOG_PATH, encoding="utf-8")
+    file_handler.setLevel(logging.DEBUG)
+    file_formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
+    )
+    file_handler.setFormatter(file_formatter)
+    logger.addHandler(file_handler)
+else:
+    console_handler = next(
+        (h for h in logger.handlers if isinstance(h, logging.StreamHandler)
+         and not isinstance(h, logging.FileHandler)),
+        logger.handlers[0],
+    )
 
 
 def is_admin():
@@ -171,18 +220,25 @@ def safe_delete(filepath, dry_run=False):
         return False, 0
 
 
-def safe_rmtree(dirpath, days_old=1, dry_run=False, skip_extensions=None):
+def safe_rmtree(dirpath, days_old=1, dry_run=False, skip_extensions=None,
+                respect_guard=True):
     """安全删除目录中的所有文件和子目录
+
+    三重保护：
+      1. 目标本身过一遍护栏（驱动器根 / 系统目录 / 个人目录 / 联接一律拒绝）
+      2. 遍历时跳过所有目录联接与符号链接，绝不穿越到别的卷
+      3. 只删超过 days_old 天未修改的文件，占用中的文件自动跳过
 
     Args:
         dirpath: 目录路径
         days_old: 只删除超过多少天未修改的文件（默认 1 天）
         dry_run: 是否为预览模式
         skip_extensions: 跳过的文件扩展名集合（如 {'.lock'}）
+        respect_guard: 是否执行护栏校验（内部测试可关掉）
 
     Returns:
-        dict: {'deleted_count': int, 'deleted_size': int, 'skipped_count': int,
-               'dirs_removed': int}
+        dict: {'deleted_count', 'deleted_size', 'skipped_count', 'dirs_removed',
+               'skipped_reparse', 'blocked', 'block_reason'}
     """
     if skip_extensions is None:
         skip_extensions = set()
@@ -192,20 +248,44 @@ def safe_rmtree(dirpath, days_old=1, dry_run=False, skip_extensions=None):
         "deleted_size": 0,
         "skipped_count": 0,
         "dirs_removed": 0,
+        "skipped_reparse": 0,
+        "blocked": False,
+        "block_reason": "",
     }
 
     if not os.path.exists(dirpath):
         return result
 
-    cutoff_time = datetime.now() - timedelta(days=days_old)
-    cutoff_timestamp = cutoff_time.timestamp()
+    # ---- 护栏 1：目标合法性 ----
+    if respect_guard:
+        ok, reason = check_target(dirpath)
+        if not ok:
+            logger.warning(f"  [护栏] 已跳过 {dirpath} —— {reason}")
+            result["blocked"] = True
+            result["block_reason"] = reason
+            return result
+
+    cutoff_timestamp = (datetime.now() - timedelta(days=days_old)).timestamp()
 
     # 收集要删除的文件和目录
     files_to_delete = []
     dirs_to_delete = []
 
     try:
-        for root, dirs, files in os.walk(dirpath, topdown=False):
+        # topdown=True 才能裁剪 dirs；用后序反转处理目录删除
+        for root, dirs, files in os.walk(dirpath, topdown=True):
+            # ---- 护栏 2：剔除联接/链接目录，避免穿越到其它盘 ----
+            kept_dirs = []
+            for name in dirs:
+                full = os.path.join(root, name)
+                if is_reparse_point(full):
+                    result["skipped_reparse"] += 1
+                    logger.debug(f"跳过联接/链接目录（不穿越）: {full}")
+                    continue
+                kept_dirs.append(name)
+                dirs_to_delete.append(full)
+            dirs[:] = kept_dirs
+
             for name in files:
                 filepath = os.path.join(root, name)
 
@@ -216,8 +296,7 @@ def safe_rmtree(dirpath, days_old=1, dry_run=False, skip_extensions=None):
                     continue
 
                 try:
-                    mtime = os.path.getmtime(filepath)
-                    if mtime > cutoff_timestamp:
+                    if os.path.getmtime(filepath) > cutoff_timestamp:
                         # 文件太新，跳过
                         result["skipped_count"] += 1
                         continue
@@ -225,11 +304,6 @@ def safe_rmtree(dirpath, days_old=1, dry_run=False, skip_extensions=None):
                     pass
 
                 files_to_delete.append(filepath)
-
-            for name in dirs:
-                dirpath_full = os.path.join(root, name)
-                # 检查目录是否为空（或即将为空）
-                dirs_to_delete.append(dirpath_full)
 
     except OSError as e:
         logger.debug(f"遍历目录失败: {dirpath} - {e}")
@@ -244,27 +318,35 @@ def safe_rmtree(dirpath, days_old=1, dry_run=False, skip_extensions=None):
         else:
             result["skipped_count"] += 1
 
-    # 尝试删除空目录
-    if not dry_run:
-        for dirpath_full in dirs_to_delete:
-            try:
-                if os.path.exists(dirpath_full):
-                    os.rmdir(dirpath_full)
+    # 自底向上删除空目录（topdown 收集为先序，反转即后序）
+    for full in reversed(dirs_to_delete):
+        if not os.path.exists(full):
+            continue
+        try:
+            if dry_run:
+                if not os.listdir(full):
                     result["dirs_removed"] += 1
-                    logger.debug(f"已删除空目录: {dirpath_full}")
-            except OSError:
-                pass  # 目录非空，跳过
-    else:
-        # dry-run 模式下统计可能可以删除的空目录
-        for dirpath_full in dirs_to_delete:
-            if os.path.exists(dirpath_full):
-                try:
-                    if len(os.listdir(dirpath_full)) == 0:
-                        result["dirs_removed"] += 1
-                except OSError:
-                    pass
+            else:
+                os.rmdir(full)
+                result["dirs_removed"] += 1
+                logger.debug(f"已删除空目录: {full}")
+        except OSError:
+            pass  # 目录非空，跳过
 
     return result
+
+
+def _empty_result():
+    """空结果模板（保持所有调用方拿到的键一致）"""
+    return {
+        "deleted_count": 0,
+        "deleted_size": 0,
+        "skipped_count": 0,
+        "dirs_removed": 0,
+        "skipped_reparse": 0,
+        "blocked": False,
+        "block_reason": "",
+    }
 
 
 def safe_remove_file_or_dir(path, days_old=1, dry_run=False):
@@ -279,16 +361,15 @@ def safe_remove_file_or_dir(path, days_old=1, dry_run=False):
         dict: 与 safe_rmtree 相同格式
     """
     if not os.path.exists(path):
-        return {"deleted_count": 0, "deleted_size": 0, "skipped_count": 0, "dirs_removed": 0}
+        return _empty_result()
 
     if os.path.isfile(path):
         success, size = safe_delete(path, dry_run=dry_run)
-        return {
-            "deleted_count": 1 if success else 0,
-            "deleted_size": size if success else 0,
-            "skipped_count": 0 if success else 1,
-            "dirs_removed": 0,
-        }
+        result = _empty_result()
+        result["deleted_count"] = 1 if success else 0
+        result["deleted_size"] = size if success else 0
+        result["skipped_count"] = 0 if success else 1
+        return result
 
     return safe_rmtree(path, days_old=days_old, dry_run=dry_run)
 
@@ -405,9 +486,9 @@ def clean_module(label, days_old=None, skip_extensions=None):
 
             if not paths:
                 logger.info(f"[{label}] 无需清理")
-                return {"deleted_count": 0, "deleted_size": 0, "skipped_count": 0, "dirs_removed": 0}
+                return _empty_result()
 
-            total = {"deleted_count": 0, "deleted_size": 0, "skipped_count": 0, "dirs_removed": 0}
+            total = _empty_result()
 
             if isinstance(paths, (str, bytes)):
                 paths = [paths]
@@ -424,7 +505,11 @@ def clean_module(label, days_old=None, skip_extensions=None):
                 result = safe_rmtree(path, days_old=use_days, dry_run=dry_run,
                                      skip_extensions=skip_extensions or set())
                 for key in total:
-                    total[key] += result[key]
+                    if isinstance(result.get(key), (int, float)):
+                        total[key] += result[key]
+                if result.get("blocked"):
+                    total["blocked"] = True
+                    total["block_reason"] = result.get("block_reason", "")
 
                 if not dry_run:
                     size_after = get_size(path)
@@ -432,6 +517,9 @@ def clean_module(label, days_old=None, skip_extensions=None):
                                 f"清理后: {format_size(size_after)}")
                 else:
                     logger.info(f"  [预览] 将释放: {format_size(result['deleted_size'])}")
+
+            if total["skipped_reparse"] > 0:
+                logger.info(f"[{label}] 跳过 {total['skipped_reparse']} 个联接/链接目录（不穿越）")
 
             if total["deleted_size"] > 0 or total["deleted_count"] > 0:
                 logger.info(f"[{label}] 小计: 删除 {total['deleted_count']} 个文件, "

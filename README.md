@@ -2,6 +2,21 @@
 
 安全、高效地清理 Windows 系统中的垃圾文件和缓存。不影响系统和软件正常运行。
 
+## 三档清理策略（v3.0）
+
+按"删了以后能不能退回去"分档，不按"文件大不大"分档。**一键清理只跑安全档**，因为它不改变任何系统状态。
+
+| 档位 | 含什么 | 代价 | 确认方式 |
+|---|---|---|---|
+| **safe**（默认） | 临时文件、浏览器缓存、应用缓存、开发缓存、回收站 | 删了只会重新生成，不动系统状态、不动文档 | 直接执行 |
+| **standard** | 安全档 + 系统日志、更新下载包、WPS 备份与历史 | 丢掉系统诊断日志和 WPS 可恢复副本，系统功能不受影响 | Y/N |
+| **deep** | 标准档 + 系统还原点、Windows.old、WinSxS 组件、Prefetch | 删除还原点与旧系统备份，出问题无法回滚 | 输入 `DEEP` |
+
+以下模块**不进入任何档位**，只能用 `--only` 单独指定：
+
+- `huggingface` / `ollama` —— 模型缓存，删掉要重下几个 GB，代价远大于收益
+- `dl_migrate` —— 这是迁移不是清理，会移动文件
+
 ## 功能
 
 | 模块 | 清理内容 | 说明 |
@@ -25,7 +40,7 @@
 | `browser_360` | 360 浏览器缓存 | 360 安全/极速浏览器缓存（v2.0 新增） |
 | `dns` | DNS 缓存 | 刷新 DNS 解析缓存 |
 | `delivery_opt` | 传递优化文件 | Windows P2P 更新分发缓存 |
-| `recycle` | 回收站 | 清空所有驱动器回收站 |
+| `recycle` | 回收站 | 清空回收站（默认仅 C 盘，`--recycle-all` 清全部） |
 | `cbs_logs` | CBS 日志 | 组件服务日志文件 |
 | `win_logs` | 系统日志目录 | `C:\Windows\Logs` 全目录日志（CBS 除外，v2.1 新增） |
 | `event_logs` | 事件日志备份 | Windows 事件日志的备份/存档文件（v2.1 新增） |
@@ -51,11 +66,25 @@
 
 ## 安全策略
 
+### 三层护栏（v3.0 新增）
+
+1. **联接穿透防护** — 这是最容易出事的一项。
+   Windows 的目录联接（junction）在程序看来就是一个普通目录，`os.walk` 会直接走进去。
+   如果有人在 `C:\Users\...\AppData\Roaming\Tencent\xwechat` 建了指向 `D:\Tencent\xwechat` 的联接，
+   递归删除这个 C 盘"目录"就等于删 D 盘的真实数据。本工具用 Win32 `GetFileAttributesW`
+   检查 `FILE_ATTRIBUTE_REPARSE_POINT`，命中即跳过整棵子树。
+2. **系统与个人目录保护** — System32、SysWOW64、WinSxS、Fonts、Program Files、
+   `$Recycle.Bin`、System Volume Information 一律拒绝；用户的桌面、文档、图片、视频、
+   音乐、下载目录及其子目录一律拒绝；驱动器根、盘符下一级目录、用户主目录本身也拒绝。
+3. **时间阈值** — 只删除超过 1 天（`--days`）未修改的文件，正在被程序写入的东西不碰。
+
+### 其它保护
+
 - **管理员权限检查**：未以管理员运行时自动提权
 - **跳过占用文件**：文件被锁定时自动跳过，不会报错中断
-- **时间阈值保护**：默认只删除超过 1 天未修改的文件
-- **白名单保护**：仅清理指定目录，不触碰 System32 等核心目录
+- **回收站只清 C 盘**：清空回收站不可撤销，默认只清 C 盘；要清全部盘需显式 `--recycle-all`
 - **只读属性处理**：自动移除只读属性后删除
+- **日志轮转**：`cleaner.log` 超过 5MB 自动轮转为 `cleaner.log.1` / `.2`，不会无限膨胀
 - **完整日志记录**：所有操作记录在 `cleaner.log`
 - **Dry-run 预览**：先预览再执行
 
@@ -63,41 +92,49 @@
 
 ### 一键清理（推荐）
 
-直接双击 **`run.bat`**，自动提权 → 运行清理 → 显示磁盘变化 → 按任意键退出。
+双击 **`run.bat`**（自动提权），菜单里选 **`1`** 就是一键安全清理——不再有任何确认。
 
 ```
-Before: 99.56 GB
+============================================================
+  Windows 系统清理工具 v3.0
+============================================================
 
-Cleaning...
+   [1] 一键清理          安全档：临时文件/浏览器缓存/回收站
+   [2] 标准清理          安全档 + 系统日志 + 更新下载包
+   [3] 深度清理          再含还原点/Windows.old（需输入 DEEP）
 
-[系统清理输出...]
+   [4] 预览能清多少      只统计，不删除任何文件
+   [5] 清理项目清单      查看三档各含哪些模块
+   [6] 迁移下载目录到 D 盘
 
-Before: 99.56 GB  After: 101.64 GB  Freed: +2.08 GB
-
-Done. Log: cleaner.log
-按任意键继续...
+   [0] 退出
 ```
+
+### 静默一键（快捷方式 / 计划任务用）
+
+```
+run.bat auto        # 安全档，无输出无确认，直接清完退出
+run.bat preview     # 安全档预览，不删除
+run.bat standard    # 标准档
+run.bat deep        # 深度档
+```
+
+把 `run.bat auto` 做成桌面快捷方式，就是真正的"双击一下清完"。
 
 ### 创建桌面快捷方式
 
-右键 `run.bat` → 发送到 → 桌面快捷方式
-
-然后右键桌面快捷方式 → 属性 → 高级 → 勾选"**以管理员身份运行**" → 确定
+右键 `run.bat` → 发送到 → 桌面快捷方式 → 右键属性 → 目标末尾加 ` auto`。
+（`run.bat` 自带提权逻辑，不需要手动勾"以管理员身份运行"）
 
 ### 命令行用法
 
 ```bash
-# 交互式运行（需要管理员权限）
-python cleaner.py
-
-# 全自动运行（安静不打扰）
-python cleaner.py --yes
-
-# 预览模式（只统计不删除）
-python cleaner.py --dry-run
-
-# 静默自动运行（适合定时任务）
-python cleaner.py --quiet --no-confirm
+python cleaner.py                      # 一键安全清理
+python cleaner.py --profile standard   # 标准档
+python cleaner.py --profile deep       # 深度档（会要求输入 DEEP）
+python cleaner.py --dry-run            # 预览模式，只统计不删除
+python cleaner.py --keep-recycle       # 保留回收站
+python cleaner.py --list-profiles      # 看三档各含什么
 ```
 
 ### 高级用法
@@ -112,23 +149,22 @@ python cleaner.py --skip recycle,dism
 # 只清理 7 天前的文件
 python cleaner.py --days 7
 
-# 详细模式（显示每个文件的处理）
-python cleaner.py --verbose --dry-run
+# 清空所有驱动器的回收站（默认只清 C 盘）
+python cleaner.py --recycle-all
 
 # 保存报告到文件
 python cleaner.py --report 清理报告.txt
-
-# 列出所有模块
-python cleaner.py --list-modules
 ```
 
 ### 定时任务（计划任务）
 
-已预设每天 **13:00** 自动运行。右键 **`update_task.bat`** → 以管理员身份运行 → 自动创建/更新任务。
+右键 **`update_task.bat`** → 以管理员身份运行 → 自动创建/更新任务，默认每天 **15:27** 以 SYSTEM 身份跑**标准档**。
 
-> **关键**：定时任务以 SYSTEM 身份运行，SYSTEM 不认识 `python` 命令（不在其 PATH 中）。`update_task.bat` 会自动查找并使用 Python 的完整路径，确保 SYSTEM 能正确执行。
+> **为什么不跑深度档**：还原点、Windows.old、WinSxS 组件属于"该由人判断"的操作，不该让定时任务在无人值守时决定。
+>
+> **关键**：定时任务以 SYSTEM 身份运行，SYSTEM 不认识 `python` 命令（不在其 PATH 中）。`update_task.bat` 会自动查找并使用 Python 的完整路径。
 
-或者手动操作（注意用完整 python 路径）：
+或者手动操作（注意用完整 python 路径，并按实际目录替换 `PROJECT`）：
 
 ```bash
 # 查看当前配置
@@ -138,7 +174,7 @@ schtasks /query /tn SystemCleaner /v
 schtasks /delete /tn SystemCleaner /f
 
 # 创建新任务（必须用完整 python 路径）
-schtasks /create /tn SystemCleaner /tr "cmd /c C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe D:\aitest\roc\projects\clear\cleaner.py --quiet --no-confirm >> D:\aitest\roc\projects\clear\cleaner_report.log 2>&1" /sc daily /st 13:00 /ru SYSTEM /rl HIGHEST /f
+schtasks /create /tn SystemCleaner /tr "cmd /c <python.exe> <项目目录>\cleaner.py --profile standard --quiet --no-confirm >> <项目目录>\cleaner_report.log 2>&1" /sc daily /st 15:27 /ru SYSTEM /rl HIGHEST /f
 ```
 
 ### 迁移到新路径
@@ -161,42 +197,50 @@ schtasks /create /tn SystemCleaner /tr "cmd /c C:\Users\Administrator\AppData\Lo
 ```
 cleaner/
 ├── cleaner.py                 # 核心清理工具（CLI 入口）
-├── run.bat                    # ★ 一键启动（双击运行）
-├── update_task.bat            # 定时任务创建/更新（右键管理员运行）
+├── run.bat                    # ★ 一键启动（双击运行，含菜单与 auto 静默模式）
+├── update_task.bat            # 定时任务创建/更新（右键管理员运行，默认标准档）
 ├── README.md                  # 本文件
-├── cleaner.log                # 运行日志（自动生成）
-├── cleaner_report.log         # 定时任务输出日志
+├── cleaner.log                # 运行日志（超 5MB 自动轮转）
+├── cleaner_last.txt           # 最近一次清理报告
 ├── tests/
 │   ├── __init__.py
-│   └── test_utils.py         # 13 个单元测试
+│   ├── test_utils.py          # 13 个工具函数单元测试
+│   └── test_safety.py         # 24 个安全护栏与档位单元测试
 └── cleaner/
-    ├── __init__.py           # 包初始化（v2.0.0）
-    ├── utils.py              # 公共工具函数 + Colors + clean_module 装饰器
-    ├── report.py             # 清理报告
+    ├── __init__.py           # 包初始化（v3.0.0）
+    ├── safety.py             # ★ 安全护栏：联接检测、受保护路径、check_target
+    ├── profiles.py           # ★ 三档策略定义（safe / standard / deep）
+    ├── utils.py              # 公共工具 + Colors + clean_module 装饰器 + 日志轮转
+    ├── report.py             # 清理报告（含释放空间排行）
     ├── temp_files.py         # 临时文件清理
     ├── windows_update.py     # Windows 更新清理（DISM 进度条）
     ├── internet_cache.py     # 浏览器缓存清理（IE/Edge/Chrome/QQ）
-    ├── browser_caches.py     # 额外浏览器缓存（Firefox/Brave/Opera/搜狗/360）★ 新增
+    ├── browser_caches.py     # 额外浏览器缓存（Firefox/Brave/Opera/搜狗/360）
     ├── delivery_opt.py       # 传递优化清理
-    ├── recycle_bin.py        # 回收站清空
+    ├── recycle_bin.py        # 回收站清空（默认仅 C 盘）
     ├── system_temp.py        # 系统临时文件
     ├── wps_cleaner.py        # WPS Office 垃圾清理
-    ├── dev_caches.py         # 开发者缓存（pip/npm/yarn/HuggingFace/Ollama/NuGet）★ 新增
-    └── app_caches.py         # 应用缓存（Bilibili/百度网盘）★ 新增
+    ├── dev_caches.py         # 开发者缓存（pip/npm/yarn/HuggingFace/Ollama/NuGet）
+    ├── app_caches.py         # 应用缓存（Bilibili/百度网盘）
+    └── download_migrate.py   # 下载路径迁移
 ```
 
 ## 注意事项
 
 - **必须以管理员身份运行**（`run.bat` 会自动提权）
-- 清理 `Windows.old` 后无法回滚 Windows 版本
-- 清理 Prefetch 后首次启动应用会稍慢
-- 清空回收站操作不可撤销
+- 清理 `Windows.old` 后无法回滚 Windows 版本（属深度档）
+- 清理 Prefetch 对性能只有坏处、收益接近 0（属深度档，不建议开）
+- 清空回收站操作不可撤销，默认只清 C 盘
+- **不要用脚本或命令直接把 `--profile` 提高到 deep 去做定时任务**，还原点和旧系统属于该由人判断的事
 - 建议首次使用时先运行 `--dry-run` 预览效果
+- `run.bat` 以 **GBK(936)** 编码保存，用编辑器改动时不要存成 UTF-8，否则中文菜单乱码
 
 ## 版本历史
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| **v3.0** | 2026-12-14 | **安全性重做**：新增 `safety.py` 三层护栏（联接穿透防护 / 系统与个人目录保护 / 目标校验）；新增 `profiles.py` 三档策略，一键清理默认只跑安全档；回收站默认只清 C 盘（`--recycle-all` 才动其它盘）；`run.bat` 重写为菜单 + `auto` 静默模式；日志改为固定路径并 5MB 轮转；新增释放空间排行；新增 24 个安全测试（共 37 个）；修复 `--yes` 无实际作用的冗余赋值 |
+| **v2.3** | 2026-09-05 | 新增下载路径迁移模块（C盘→D盘） |
 | **v2.1** | 2026-07-20 | 新增 5 个清理模块：系统日志目录、事件日志备份、Defender 缓存、系统还原点清理、旧驱动程序包清理；启用已实现但未注册的事件日志模块 |
 | **v2.0** | 2026-07-15 | 新增 13 个清理模块（6 个开发者缓存 + 5 个浏览器 + 2 个应用缓存）；新增 `--yes` 全自动模式；新增 DISM 进度条显示；新增彩色输出；新增 `@clean_module` 装饰器减少模板代码；新增单元测试（13 个测试） |
 | **v1.1** | 2026-06-25 | 新增 WPS Office 清理（7 个模块：备份/日志/缓存/最近文件/临时文件/崩溃恢复/云文档缓存）、QQ 浏览器缓存清理；添加 `.gitignore` 忽略本地配置文件 |

@@ -1,9 +1,9 @@
 @echo off
-title åˆ›å»ºå®šæ—¶æ¸…ç†ä»»åŠ¡
+title ´´½¨¶¨Ê±ÇåÀíÈÎÎñ
 
 net session >nul 2>&1
 if %errorLevel% neq 0 (
-    echo è¯·å³é”®æœ¬æ–‡ä»¶ --> ä»¥ç®¡ç†å‘˜èº«ä»½è¿è¡Œ
+    echo ÇëÓÒ¼ü±¾ÎÄ¼þ --> ÒÔ¹ÜÀíÔ±Éí·ÝÔËÐÐ
     pause
     exit /b
 )
@@ -13,46 +13,46 @@ set "PYTHON=C:\Users\Administrator\AppData\Local\Programs\Python\Python312\pytho
 set "TASKNAME=SystemCleaner"
 
 echo ============================================================
-echo   åˆ›å»ºç³»ç»Ÿåžƒåœ¾æ¸…ç†å®šæ—¶ä»»åŠ¡
+echo   ´´½¨ÏµÍ³À¬»øÇåÀí¶¨Ê±ÈÎÎñ
 echo ============================================================
 echo.
-echo   ä»»åŠ¡åç§°: %TASKNAME%
+echo   ÈÎÎñÃû³Æ: %TASKNAME%
 echo   Python:   %PYTHON%
-echo   è„šæœ¬è·¯å¾„: %PROJECT%cleaner.py
-echo   æ‰§è¡Œæ—¶é—´: æ¯å¤© 15:27
-echo   è¿è¡Œèº«ä»½: SYSTEM
+echo   ½Å±¾Â·¾¶: %PROJECT%cleaner.py
+echo   Ö´ÐÐÊ±¼ä: Ã¿Ìì 15:27
+echo   ÔËÐÐÉí·Ý: SYSTEM
 echo.
 
-:: å¦‚æžœ Python è·¯å¾„ä¸å­˜åœ¨ï¼Œæ£€æŸ¥å¸¸è§ä½ç½®
+:: Èç¹û Python Â·¾¶²»´æÔÚ£¬¼ì²é³£¼ûÎ»ÖÃ
 if not exist "%PYTHON%" (
-    echo [WARN] Python æœªåœ¨é»˜è®¤ä½ç½®, å°è¯•æŸ¥æ‰¾...
+    echo [WARN] Python Î´ÔÚÄ¬ÈÏÎ»ÖÃ, ³¢ÊÔ²éÕÒ...
     for /f "delims=" %%i in ('where python 2^>nul') do (
         if exist "%%i" (
             set "PYTHON=%%i"
-            echo [OK]  æ‰¾åˆ°: %%i
+            echo [OK]  ÕÒµ½: %%i
             goto :found
         )
     )
-    echo [FAIL] æœªæ‰¾åˆ° Pythonï¼Œè¯·æ‰‹åŠ¨ç¼–è¾‘æœ¬æ–‡ä»¶ç¬¬ 8 è¡Œ
+    echo [FAIL] Î´ÕÒµ½ Python£¬ÇëÊÖ¶¯±à¼­±¾ÎÄ¼þµÚ 8 ÐÐ
     pause
     exit /b
 )
 :found
 
-:: åˆ é™¤æ—§ä»»åŠ¡
+:: É¾³ý¾ÉÈÎÎñ
 schtasks /delete /tn %TASKNAME% /f >nul 2>&1
 
-:: åˆ›å»ºæ–°ä»»åŠ¡
-schtasks /create /tn %TASKNAME% /tr "cmd /c %PYTHON% %PROJECT%cleaner.py --quiet --no-confirm >> %PROJECT%cleaner_report.log 2>&1" /sc daily /st 15:27 /ru SYSTEM /rl HIGHEST /f
+:: ´´½¨ÐÂÈÎÎñ£¨ÓÃ±ê×¼µµ£¬±ÜÃâ»¹Ô­µã/¾ÉÏµÍ³ÕâÀàÐèÒªÈË¹¤ÅÐ¶ÏµÄ²Ù×÷±»×Ô¶¯Ö´ÐÐ£©
+schtasks /create /tn %TASKNAME% /tr "cmd /c %PYTHON% %PROJECT%cleaner.py --profile standard --quiet --no-confirm >> %PROJECT%cleaner_report.log 2>&1" /sc daily /st 15:27 /ru SYSTEM /rl HIGHEST /f
 
 if %errorLevel% equ 0 (
     echo.
     echo ============================================================
-    echo   [OK] åˆ›å»ºæˆåŠŸï¼ä¸‹æ¬¡è¿è¡Œ: æ˜Žå¤© 15:27
+    echo   [OK] ´´½¨³É¹¦£¡ÏÂ´ÎÔËÐÐ: Ã÷Ìì 15:27
     echo ============================================================
 ) else (
     echo.
-    echo   [FAIL] åˆ›å»ºå¤±è´¥ï¼Œé”™è¯¯ç : %errorLevel%
+    echo   [FAIL] ´´½¨Ê§°Ü£¬´íÎóÂë: %errorLevel%
 )
 
 echo.

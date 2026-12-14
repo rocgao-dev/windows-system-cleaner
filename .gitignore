@@ -1,5 +1,6 @@
 # Logs
 *.log
+*.log.*
 
 # Python
 __pycache__/
@@ -22,6 +23,8 @@ settings.local.json
 # Test output
 test_out.txt
 test_err.txt
+_menu_test.bat
+cleaner_last.txt
 
 # OS
 Thumbs.db

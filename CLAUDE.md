@@ -4,106 +4,119 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-Windows system junk cleaner — a Python CLI tool that safely removes temp files, browser caches, system logs, and other junk from Windows 10/11. No third-party dependencies; uses only the Python standard library + Windows built-in tools (DISM, ipconfig, Shell API via ctypes).
+Windows system junk cleaner — a Python CLI tool that safely removes temp files, browser caches, system logs, and other junk from Windows 10/11. No third-party dependencies; uses only the Python standard library + Windows built-in tools (DISM, ipconfig, Shell API / kernel32 via ctypes).
+
+**v3.0** reworked safety: three-layer guard (junction traversal protection, protected paths, target validation) and three cleaning profiles.
 
 ## Common commands
 
 ```bash
-# Interactive run (requires admin)
-python cleaner.py
+# One-click safe clean (default profile = safe)
+python cleaner.py --profile safe --no-confirm
 
-# Full auto mode — quiet, no confirm, runs everything (v2.0)
-python cleaner.py --yes
+# Standard / deep profiles
+python cleaner.py --profile standard
+python cleaner.py --profile deep          # asks for DEEP confirmation
 
-# Dry-run preview — always run this first when adding/editing a cleaning module
-python cleaner.py --dry-run --no-confirm
+# Dry-run preview — ALWAYS run this first after touching a cleaning module
+python cleaner.py --dry-run --profile safe
 
-# Silent automated run (for scheduled tasks)
-python cleaner.py --quiet --no-confirm
+# Keep the recycle bin
+python cleaner.py --profile safe --keep-recycle
 
-# Run only specific modules
+# Run only specific modules (may bypass profile whitelist)
 python cleaner.py --only temp_win,temp_user
 
 # Skip specific modules
 python cleaner.py --skip recycle,dism
 
-# List all registered modules (grouped by category, v2.0)
-python cleaner.py --list-modules
+# Inspect
+python cleaner.py --list-profiles         # three profiles + guard status
+python cleaner.py --list-modules          # all registered modules
 
-# Save report to file
+# Save report
 python cleaner.py --report report.txt
 
-# One-click launch (auto-elevates to admin)
+# One-click launcher (auto-elevates, menu driven)
 run.bat
+run.bat auto        # silent safe-profile clean, no output, no prompts
+run.bat preview     # silent dry-run
 
-# Update the scheduled task (edit path on line 3 first)
-powershell -ExecutionPolicy Bypass -File update_task.ps1
+# Scheduled task (right-click → run as administrator)
+update_task.bat
 
-# Run tests
+# Tests
 python tests/test_utils.py
+python tests/test_safety.py
+python -m pytest tests/ -q
 ```
 
 ## Architecture
 
 ```
-cleaner.py              # CLI entry point — argument parsing, module dispatch, report orchestration
+cleaner.py              # CLI entry — arg parsing, profile expansion, module dispatch, report
 cleaner/
-├── __init__.py          # Package init, version v2.0.0
-├── utils.py             # Shared utilities + Colors class + clean_module decorator
-├── report.py            # CleanupReport class
+├── __init__.py          # Package init, version 3.0.0
+├── safety.py            # ★ Guard: is_reparse_point (kernel32), protected paths, check_target
+├── profiles.py          # ★ SAFE / STANDARD / DEEP module sets + PROFILES metadata
+├── utils.py             # Shared utils + Colors + clean_module decorator + log rotation
+├── report.py            # CleanupReport + display-width-aware table + top-N ranking
 ├── temp_files.py        # clean_windows_temp, clean_user_temp, clean_prefetch
-├── windows_update.py    # DISM with progress bar, clean_software_distribution, clean_windows_old
+├── windows_update.py    # DISM with progress bar, software distribution, Windows.old, restore points
 ├── internet_cache.py    # IE/Edge/Chrome/QQ browser cache, DNS flush
-├── browser_caches.py    # Firefox/Brave/Opera/Sogou/360 browser cache  ★ NEW
+├── browser_caches.py    # Firefox/Brave/Opera/Sogou/360 browser cache
 ├── delivery_opt.py      # Delivery Optimization cleanup
-├── recycle_bin.py       # empty_recycle_bin via SHEmptyRecycleBinW
-├── system_temp.py       # CBS logs, crash dumps, thumbnails, font cache
+├── recycle_bin.py       # SHEmptyRecycleBinW — C: only unless --recycle-all
+├── system_temp.py       # CBS logs, crash dumps, thumbnails, font cache, Defender
 ├── wps_cleaner.py       # WPS Office (7 modules)
-├── dev_caches.py        # pip/npm/yarn/HuggingFace/Ollama/NuGet  ★ NEW
-└── app_caches.py        # Bilibili/BaiduNetdisk (cache only)  ★ NEW
+├── dev_caches.py        # pip/npm/yarn/HuggingFace/Ollama/NuGet
+├── app_caches.py        # Bilibili/BaiduNetdisk (cache only)
+└── download_migrate.py  # Downloads folder → D:
 tests/
-├── __init__.py
-└── test_utils.py        # 13 unit tests for utils.py  ★ NEW
+├── test_utils.py        # 13 unit tests for utils.py
+└── test_safety.py       # 24 unit tests for guard + profiles
 ```
 
 ## Module pattern
 
 Every cleaning module follows a uniform contract:
 
-1. **Function signature**: `clean_xxx(days_old=1, dry_run=False)` or a subset of those params. The `run_module()` dispatcher in `cleaner.py` uses `inspect.signature` to only pass params the function accepts.
-2. **Return type**: `dict` with keys `{"deleted_count", "deleted_size", "skipped_count", "dirs_removed"}` — all ints.
-3. **Atomicity**: each module is independent; a failure in one does not stop others.
-4. **Logging**: use `from .utils import logger` (not `print`). Modules log at `logger.info` level by default; `logger.debug` for per-file details.
-5. **Dry-run**: must be respected throughout — when `True`, log intent but perform zero deletions.
-6. **Decorator shortcut (v2.0)**: For simple modules that only return a list of paths to clean, use `@clean_module(label, days_old=N)` from `utils.py`. The decorator handles logging, size measurement, safe_rmtree, and result reporting automatically.
+1. **Function signature**: `clean_xxx(days_old=1, dry_run=False)` or a subset. `run_module()` in `cleaner.py` uses `inspect.signature` to pass only accepted params.
+2. **Return type**: `dict` with `{"deleted_count", "deleted_size", "skipped_count", "dirs_removed"}`; `safe_rmtree` additionally returns `{"skipped_reparse", "blocked", "block_reason"}`.
+3. **Atomicity**: modules are independent; one failure never stops the rest.
+4. **Logging**: use `from .utils import logger`, never `print`. `logger.info` for module-level, `logger.debug` per file.
+5. **Dry-run**: must be respected throughout — log intent, delete nothing.
+6. **Decorator shortcut**: `@clean_module(label, days_old=N)` for modules that just return a list of paths.
 
 ## Adding a new cleaning module
 
-1. Create (or use an existing) `.py` file under `cleaner/`.
-2. Implement the function following the module pattern above.
-3. Register it in `cleaner.py`'s `MODULES` list as `(name, label, function, kwargs)`.
-   - `name`: short id for `--only`/`--skip` (e.g. `"browser_logs"`)
-   - `label`: human-readable Chinese description
-   - `kwargs`: optional extra defaults merged with the CLI `days_old`/`dry_run`
+1. Implement under `cleaner/` following the pattern above.
+2. Register in `cleaner.py`'s `MODULES` as `(name, label, function, kwargs)`.
+3. **Add the name to `cleaner/profiles.py`** — either to `SAFE_MODULES`, `STANDARD_EXTRA`, `DEEP_EXTRA`, or to `EXCLUDED_ALWAYS`. `tests/test_safety.py::test_every_module_is_covered_or_excluded` fails if you forget.
 4. Update the README feature table.
+
+Profile membership rule: put it in `SAFE_MODULES` only if deleting it **cannot change any system state** (pure regenerable cache). Anything that loses logs, backups, or rollback ability goes to `STANDARD_EXTRA` / `DEEP_EXTRA`.
 
 ## Key design decisions
 
-- **No deletion without age check by default**: `safe_rmtree` uses `days_old` to skip files modified within the cutoff window. The CLI default is 1 day (overridable via `--days`). A few modules (Prefetch, CBS logs, crash dumps) override to 7 days.
-- **Locked file tolerance**: `is_file_locked()` checks via `O_EXCL` open; locked files are skipped silently, not errored.
-- **Read-only file handling**: `safe_delete` calls `os.chmod(filepath, stat.S_IWRITE)` before `os.remove`.
-- **Admin detection at startup**: `is_admin()` via `ctypes.windll.shell32.IsUserAnAdmin`. Non-admin runs warn but allow continuation (most modules will just skip inaccessible paths).
-- **Dual logging**: console gets INFO+ (configurable via `--quiet`/`--verbose`), `cleaner.log` always gets DEBUG+ for audit trail.
-- **DISM with progress (v2.0)**: `_run_dism_with_progress()` parses DISM's stdout to show a real-time `[==== xx% ====]` progress bar instead of blocking silently.
-- **Color output (v2.0)**: `Colors` class auto-enables Windows 10+ ANSI/VT support via `SetConsoleMode` and provides green/red/yellow/cyan helpers.
-- **`@clean_module` decorator (v2.0)**: Reduces boilerplate for simple path-cleaning modules. The decorator handles logging, size measurement, `safe_rmtree`, and result reporting — the function just returns a list of paths.
-- **`--yes` mode (v2.0)**: Shortcut for `--quiet --no-confirm` — fully automatic, no prompts.
-- **Recycle bin**: uses `SHEmptyRecycleBinW` with `SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND` flags — silent, no dialog.
+- **Guard before delete (v3.0)**: `safe_rmtree` calls `check_target()` first and returns `blocked=True` instead of deleting when the target is a drive root, a top-level dir under a drive, inside System32/SysWOW64/WinSxS/Fonts/Program Files, inside the user's Desktop/Documents/Pictures/Videos/Music/Downloads, or is the user profile itself.
+- **Never cross junctions (v3.0)**: `os.walk` is run `topdown=True` and prunes any dir where `is_reparse_point()` is true. This matters because a junction like `C:\...\Tencent\xwechat → D:\Tencent\xwechat` looks like a normal directory — recursing into it would delete real data on D:. Detection uses `GetFileAttributesW & FILE_ATTRIBUTE_REPARSE_POINT`, not `os.path.islink` (whose junction behaviour varies by Python version).
+- **Profile-first dispatch (v3.0)**: CLI expands `--profile` to a module whitelist; anything not whitelisted is skipped. `--only` bypasses the whitelist by design; `--skip` always wins.
+- **Recycle bin scope (v3.0)**: `SHEmptyRecycleBinW` is called with `pszRootPath = "C:\\"` so only C: is emptied. `--recycle-all` passes `None` and empties every drive. Rationale: emptying other drives silently destroys recoverable user files.
+- **Age check by default**: `safe_rmtree` skips files modified within `days_old` (CLI default 1; Prefetch/CBS/crash dumps override to 7).
+- **Locked file tolerance**: `is_file_locked()` via `O_EXCL` open; locked files are skipped silently.
+- **Read-only handling**: `safe_delete` calls `os.chmod(path, stat.S_IWRITE)` before `os.remove`.
+- **Admin detection**: `is_admin()` via `ctypes.windll.shell32.IsUserAnAdmin`. Non-admin runs warn but continue.
+- **Dual logging + rotation (v3.0)**: console INFO+ (adjustable), `cleaner.log` DEBUG+ for audit; the log rotates at 5MB to `.1`/`.2`. Path is absolute (project root), not CWD-relative.
+- **DISM progress**: `_run_dism_with_progress()` parses stdout for a live `[==== xx% ====]` bar.
+- **Color output**: `Colors` class auto-enables Windows 10+ ANSI via `SetConsoleMode`.
+- **run.bat encoding**: saved as **GBK (936)** with `chcp 936`, because cmd.exe parses batch files with the console code page — a UTF-8 .bat renders Chinese menu text as 锟斤拷 mojibake.
 
 ## Scheduled task
 
-`update_task.ps1` registers a Windows Task Scheduler job named `SystemCleaner`:
-- Runs daily at 13:00 as `SYSTEM` with highest privileges
-- Executes `cleaner.py --quiet --no-confirm` with `PYTHONIOENCODING=gbk` (Chinese Windows compatibility)
+`update_task.bat` registers a Task Scheduler job named `SystemCleaner`:
+- Runs daily, as `SYSTEM`, highest privileges
+- Executes `cleaner.py --profile standard --quiet --no-confirm`
 - Output redirected to `cleaner_report.log`
-- To migrate paths: edit `$ProjectPath` on line 3, then re-run the script
+- Deliberately **standard, not deep** — restore points and Windows.old are judgement calls for a human
+- To migrate paths: edit the `PROJECT` / `PYTHON` variables at the top, then re-run

@@ -5,14 +5,18 @@
 安全、高效地清理 Windows 系统中的垃圾文件和缓存。
 
 用法:
-    python cleaner.py                    # 交互式运行所有清理模块
+    python cleaner.py                    # 一键安全清理（safe 档）
+    python cleaner.py --profile standard # 标准档：再加系统日志与更新下载包
+    python cleaner.py --profile deep     # 深度档：含还原点/旧系统，需确认
     python cleaner.py --dry-run          # 预览模式，只统计不删除
     python cleaner.py --quiet            # 静默模式，只输出汇总
+    python cleaner.py --keep-recycle     # 保留回收站
     python cleaner.py --skip recycle     # 跳过回收站清空
-    python cleaner.py --only temp        # 只清理临时文件
+    python cleaner.py --only temp        # 只清理指定模块（可越过档位限制）
     python cleaner.py --days 7           # 只删除 7 天前的文件
     python cleaner.py --no-confirm       # 跳过确认提示（适合定时任务）
     python cleaner.py --report report.txt # 保存报告到文件
+    python cleaner.py --list-profiles    # 查看三档策略
 
 注意：
     - 需要以管理员身份运行
@@ -49,7 +53,7 @@ from cleaner.internet_cache import (
     clean_qq_browser_cache, flush_dns_cache,
 )
 from cleaner.delivery_opt import clean_delivery_optimization
-from cleaner.recycle_bin import empty_recycle_bin, get_recycle_bin_info
+from cleaner.recycle_bin import empty_recycle_bin, get_recycle_bin_info, set_all_drives
 from cleaner.system_temp import (
     clean_cbs_logs, clean_crash_dumps, clean_thumbnail_cache,
     clean_font_cache, clean_event_logs, clean_windows_logs,
@@ -73,6 +77,8 @@ from cleaner.app_caches import (
     clean_bilibili_cache, clean_baidunetdisk_cache,
 )
 from cleaner.download_migrate import clean_download_migrate
+from cleaner import profiles
+from cleaner.safety import describe_guard
 # 定义所有清理模块
 MODULES = [
     # (name, label, function, kwargs)
@@ -183,6 +189,22 @@ def parse_args():
         help="全自动模式：等价于 --quiet --no-confirm --days 1 的快捷方式",
     )
     parser.add_argument(
+        "--profile", type=str, default="", choices=["safe", "standard", "deep"],
+        help="按档位选择模块（默认 safe）：safe=纯缓存 / standard=含系统日志 / deep=含还原点与旧系统",
+    )
+    parser.add_argument(
+        "--keep-recycle", action="store_true",
+        help="保留回收站不清空（其余照常）",
+    )
+    parser.add_argument(
+        "--recycle-all", action="store_true",
+        help="清空所有驱动器的回收站（默认只清 C 盘）",
+    )
+    parser.add_argument(
+        "--list-profiles", action="store_true",
+        help="列出三档清理策略及其包含的模块",
+    )
+    parser.add_argument(
         "--list-modules", action="store_true",
         help="列出所有可用的清理模块",
     )
@@ -216,6 +238,47 @@ def list_modules():
             label = mod_map.get(name, "")
             if label:
                 print(f"    {name:<18} {label}")
+    print()
+
+
+def list_profiles():
+    """列出三档清理策略"""
+    from cleaner.utils import Colors
+
+    def c(text, color):
+        return getattr(Colors, color)(text)
+
+    mod_map = {m[0]: m[1] for m in MODULES}
+
+    print()
+    print("=" * 62)
+    print("  清理档位（--profile）")
+    print("=" * 62)
+    for key in ("safe", "standard", "deep"):
+        p = profiles.PROFILES[key]
+        mark = " ← 默认" if key == profiles.DEFAULT_PROFILE else ""
+        print()
+        print(c(f"  [{key}] {p['label']}{mark}", "bold"))
+        print(f"    {p['desc']}")
+        print(c(f"    {p['risk']}", "yellow" if key == "deep" else "green"))
+        if p["confirm_word"]:
+            print(f"    需要二次确认：输入 {p['confirm_word']}")
+        print(f"    共 {len(p['modules'])} 个模块：")
+        for name in p["modules"]:
+            print(f"      - {name:<14} {mod_map.get(name, '')}")
+
+    print()
+    print("-" * 62)
+    print("  不进入任何档位（只能用 --only 单独指定）：")
+    for name in profiles.EXCLUDED_ALWAYS:
+        print(f"      - {name:<14} {mod_map.get(name, '')}")
+    print()
+    print("  安全护栏：")
+    guard = describe_guard()
+    print(f"      联接/链接穿越防护: {'已启用' if guard['reparse_protection'] else '不可用'}")
+    print(f"      系统保护目录: {len(guard['system_blocked'])} 个")
+    print(f"      个人目录保护: {len(guard['personal_roots'])} 个")
+    print("=" * 62)
     print()
 
 
@@ -264,6 +327,11 @@ def main():
         list_modules()
         return
 
+    # 列出档位
+    if args.list_profiles:
+        list_profiles()
+        return
+
     # 配置日志级别
     if args.quiet:
         set_console_quiet(True)
@@ -272,7 +340,7 @@ def main():
 
     # 打印标题
     print("=" * 60)
-    print("  Windows 系统垃圾清理工具 v2.3")
+    print("  Windows 系统垃圾清理工具 v3.0")
     print("=" * 60)
 
     # 检查管理员权限
@@ -295,23 +363,41 @@ def main():
     if args.yes:
         args.quiet = True
         args.no_confirm = True
-        args.days = args.days if args.days != 1 else 1
+
+    # 回收站范围：默认只清 C 盘，--recycle-all 才动其它盘
+    set_all_drives(args.recycle_all)
 
     # 解析 --skip 和 --only
     skip_list = [s.strip() for s in args.skip.split(",") if s.strip()]
     only_list = [s.strip() for s in args.only.split(",") if s.strip()]
 
-    # 过滤模块
+    # 决定用哪个档位
+    profile_key = args.profile or profiles.DEFAULT_PROFILE
+    profile_def = profiles.PROFILES[profile_key]
+    allowed = set(profiles.expand(profile_key))
+
+    # --only 优先于档位；否则按档位白名单过滤
     modules_to_run = []
     for mod in MODULES:
         name = mod[0]
         if only_list:
             if name in only_list:
                 modules_to_run.append(mod)
-        elif name in skip_list:
             continue
-        else:
-            modules_to_run.append(mod)
+        if name not in allowed:
+            continue
+        if name in skip_list:
+            continue
+        if args.keep_recycle and name == "recycle":
+            continue
+        modules_to_run.append(mod)
+
+    # --only 里写了拼错的名字，得让用户知道，而不是静默少跑
+    if only_list:
+        known = {m[0] for m in MODULES}
+        unknown = [n for n in only_list if n not in known]
+        if unknown:
+            print(f"  [WARN] 未知模块名已忽略: {', '.join(unknown)}")
 
     if not modules_to_run:
         print("  没有需要运行的模块。")
@@ -319,10 +405,11 @@ def main():
 
     # 打印运行信息
     print(f"\n  运行模式: {'预览 (dry-run)' if args.dry_run else '实际清理'}")
+    print(f"  清理档位: {profile_def['label']} ({profile_key}) —— {profile_def['desc']}")
     print(f"  文件天数阈值: {args.days} 天")
     print(f"  将要运行 {len(modules_to_run)} 个模块:")
     for name, label, _, _ in modules_to_run:
-        print(f"    - {label}")
+        print(f"    - [{profiles.profile_of(name)}] {label}")
     print()
 
     # 显示清理前磁盘空间
@@ -330,18 +417,28 @@ def main():
     print(f"  C 盘当前剩余空间: {format_size(disk_free)}")
     print()
 
+    # 深度档的二次确认
+    confirm_word = profile_def.get("confirm_word")
+    if confirm_word and not args.dry_run and not args.no_confirm:
+        print(f"  [警告] {profile_def['risk']}")
+        print(f"  确认请完整输入 {confirm_word}，其他任意输入将取消：")
+        if input("  > ").strip() != confirm_word:
+            print("  已取消（未执行深度清理）")
+            return
+        print()
+
     # 确认
-    if not args.dry_run and not args.no_confirm:
+    if not args.dry_run and not args.no_confirm and not confirm_word:
         choice = input("  是否开始清理？(Y/n): ")
         if choice.lower() not in ("", "y", "yes"):
             print("  已取消")
             return
 
     # 显示回收站信息（预览模式下）
-    if args.dry_run and "recycle" not in skip_list:
+    if args.dry_run and "recycle" not in skip_list and not args.keep_recycle:
         recycle_size = get_recycle_bin_info()
         if recycle_size > 0:
-            print(f"  [回收站] 估算大小: {format_size(recycle_size)}")
+            print(f"  [回收站] 估算大小: {format_size(recycle_size)}（清空后不可恢复）")
             print()
 
     # 初始化报告
@@ -359,6 +456,8 @@ def main():
 
     # 打印报告
     report.print_summary(quiet=args.quiet)
+    if not args.quiet:
+        report.print_top(5)
 
     # 对比清理前后
     disk_after = get_disk_free()

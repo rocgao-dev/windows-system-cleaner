@@ -1,6 +1,10 @@
 """回收站清空模块
 
-通过 Windows Shell API 清空所有驱动器的回收站。
+通过 Windows Shell API 清空回收站。
+
+**默认只清 C 盘**。清空回收站不可撤销，而这个工具的职责是给 C 盘腾空间，
+没理由顺手把 D/E 盘里用户还可能想恢复的文件一起删掉。
+需要清全部驱动器时显式调用 ``set_all_drives(True)``（CLI 参数 ``--recycle-all``）。
 """
 
 import ctypes
@@ -12,9 +16,18 @@ SHERB_NOCONFIRMATION = 0x00000001  # 不显示确认对话框
 SHERB_NOPROGRESSUI = 0x00000002   # 不显示进度 UI
 SHERB_NOSOUND = 0x00000004         # 不播放声音
 
+# 默认是否清空所有驱动器（False = 只清 C 盘）
+_ALL_DRIVES = False
+
+
+def set_all_drives(enabled):
+    """设置是否清空全部驱动器的回收站"""
+    global _ALL_DRIVES
+    _ALL_DRIVES = bool(enabled)
+
 
 def empty_recycle_bin(dry_run=False):
-    """清空所有驱动器的回收站
+    """清空回收站（默认仅 C 盘）
 
     使用 SHEmptyRecycleBinW API，静默清空（无确认、无进度、无声音）。
 
@@ -24,23 +37,26 @@ def empty_recycle_bin(dry_run=False):
     Returns:
         dict: 清理结果
     """
-    logger.info("[回收站] 清空回收站...")
+    scope = "所有驱动器" if _ALL_DRIVES else "C 盘"
+    logger.info(f"[回收站] 清空{scope}回收站...")
 
     if dry_run:
-        logger.info("  [预览] 将清空所有驱动器回收站")
+        logger.info(f"  [预览] 将清空{scope}回收站（不可撤销）")
         # 无法精确预览回收站内容
         return {"deleted_count": 0, "deleted_size": 0, "skipped_count": 0, "dirs_removed": 0}
 
     try:
         # SHEmptyRecycleBinW(HWND, pszRootPath, dwFlags)
+        # pszRootPath 传 "C:\\" 时只清该盘；传 None 清全部
+        root = None if _ALL_DRIVES else "C:\\"
         result = ctypes.windll.shell32.SHEmptyRecycleBinW(
-            None,  # 当前窗口句柄
-            None,  # 所有驱动器
+            None,          # 当前窗口句柄
+            root,          # 目标驱动器
             SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
         )
 
         if result == 0:  # S_OK
-            logger.info("  [OK] 回收站已清空")
+            logger.info(f"  [OK] {scope}回收站已清空")
         else:
             logger.warning(f"  [FAIL] 回收站清空返回代码: {result}")
 
@@ -52,20 +68,24 @@ def empty_recycle_bin(dry_run=False):
         return {"deleted_count": 0, "deleted_size": 0, "skipped_count": 0, "dirs_removed": 0}
 
 
-def get_recycle_bin_info():
+def get_recycle_bin_info(all_drives=None):
     """获取回收站信息（大小等）
 
-    通过查询回收站文件夹来估算大小。
+    Args:
+        all_drives: True 统计所有驱动器；None 时跟随默认设置（仅 C 盘）
 
     Returns:
         int: 回收站字节大小（估算）
     """
     import os
 
+    if all_drives is None:
+        all_drives = _ALL_DRIVES
+
     total_size = 0
     try:
-        # 回收站位于每个驱动器的 $Recycle.Bin 目录
-        for drive_letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        letters = "CDEFGHIJKLMNOPQRSTUVWXYZ" if all_drives else "C"
+        for drive_letter in letters:
             drive_root = f"{drive_letter}:\\"
             if not os.path.exists(drive_root):
                 continue
