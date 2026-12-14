@@ -17,6 +17,10 @@
     python cleaner.py --no-confirm       # 跳过确认提示（适合定时任务）
     python cleaner.py --report report.txt # 保存报告到文件
     python cleaner.py --list-profiles    # 查看三档策略
+    python cleaner.py --soft-scan        # 软件缓存体检（只读，看能搬什么）
+    python cleaner.py --list-soft        # 查看可迁移白名单
+    python cleaner.py --migrate          # 只出迁移计划，不动手
+    python cleaner.py --migrate pip,npm  # 迁移指定缓存到 D 盘
 
 注意：
     - 需要以管理员身份运行
@@ -78,6 +82,7 @@ from cleaner.app_caches import (
 )
 from cleaner.download_migrate import clean_download_migrate
 from cleaner import profiles
+from cleaner import soft_targets, soft_scan, soft_migrate
 from cleaner.safety import describe_guard
 # 定义所有清理模块
 MODULES = [
@@ -208,6 +213,31 @@ def parse_args():
         "--list-modules", action="store_true",
         help="列出所有可用的清理模块",
     )
+    # ---- 软件缓存体检与迁移（v3.1，不属于清理档位）----
+    parser.add_argument(
+        "--soft-scan", action="store_true",
+        help="软件缓存体检：列出各软件缓存在哪、多大、能不能迁（只读，不动文件）",
+    )
+    parser.add_argument(
+        "--fast", action="store_true",
+        help="配合 --soft-scan：只扫白名单目录，跳过 AppData 大目录发现",
+    )
+    parser.add_argument(
+        "--list-soft", action="store_true",
+        help="列出可迁移白名单（--migrate 只能点名这里面的条目）",
+    )
+    parser.add_argument(
+        "--migrate", nargs="?", const="", default=None, metavar="KEYS",
+        help="迁移缓存到其它盘，逗号分隔；不带值则只输出计划",
+    )
+    parser.add_argument(
+        "--migrate-root", type=str, default="",
+        help="迁移目标根目录（默认自动选 D:\\AppData）",
+    )
+    parser.add_argument(
+        "--yes-migrate", action="store_true",
+        help="目录联接类不再单独二次确认（仍会走 --no-confirm 的总确认）",
+    )
     return parser.parse_args()
 
 
@@ -282,6 +312,88 @@ def list_profiles():
     print()
 
 
+def list_soft_targets():
+    """列出软件缓存白名单"""
+    from cleaner.report import _pad
+
+    root = soft_targets.default_root() or "(未找到可用目标盘)"
+
+    print()
+    print("=" * 82)
+    print("  软件缓存白名单（--migrate 只能点名这里面的条目）")
+    print("=" * 82)
+    print(f"  目标根目录: {root}")
+    print()
+    print(f"  {_pad('key', 16)} {_pad('项目', 22)} {_pad('策略', 12)} 目标位置")
+    print("  " + "-" * 78)
+    for t in soft_targets.TARGETS:
+        strat = soft_targets.STRATEGY_LABELS.get(t["strategy"], t["strategy"])
+        dest = t.get("target_rel", "") or "见「how」"
+        print(f"  {_pad(t['key'], 16)} {_pad(t['label'], 22)} {_pad(strat, 12)} {dest}")
+
+    print()
+    print("  说明：")
+    print("    · 改环境变量 / 目录联接 —— 工具能自动执行")
+    print("    · 走软件设置 —— 工具给指引，不代劳")
+    print("    · 别动 —— 含书签密码或程序本体，整体搬迁会丢数据")
+    print()
+    print("  体检：  python cleaner.py --soft-scan")
+    print("  计划：  python cleaner.py --migrate")
+    print("=" * 82)
+    print()
+
+
+def run_migrate(args):
+    """执行缓存迁移（含计划、确认、结果）"""
+    keys = None
+    if args.migrate:
+        keys = [k.strip() for k in args.migrate.split(",") if k.strip()]
+
+    root = args.migrate_root or soft_targets.default_root()
+    plan, errors = soft_migrate.make_plan(keys, root)
+    soft_migrate.print_plan(plan, errors, root)
+
+    ready = [p for p in plan if p["ok"]]
+    if not ready:
+        print("  没有就绪的条目，结束。")
+        print()
+        return
+
+    # 不带值 = 只出计划
+    if not args.migrate:
+        print("  以上只是计划。确认无误后执行：")
+        print(f"    python cleaner.py --migrate {','.join(p['key'] for p in ready)}")
+        print()
+        return
+
+    if args.dry_run:
+        result = soft_migrate.migrate(keys, root, dry_run=True)
+        soft_migrate.print_result(result)
+        return
+
+    has_junction = any(p["strategy"] == "junction" for p in ready)
+    confirm_junction = args.yes_migrate
+
+    if not args.no_confirm:
+        choice = input("  确认按以上计划迁移？(y/N): ")
+        if choice.lower() != "y":
+            print("  已取消")
+            return
+
+        if has_junction and not confirm_junction:
+            print()
+            print("  其中含「目录联接」项：文件会真的搬到目标盘，C 盘原位置只留传送门。")
+            print("  输入 MOVE 确认；直接回车则跳过联接类，只执行改环境变量类。")
+            if input("  > ").strip().upper() == "MOVE":
+                confirm_junction = True
+            else:
+                print("  已跳过目录联接类。")
+
+    result = soft_migrate.migrate(keys, root, dry_run=False,
+                                  confirm_junction=confirm_junction)
+    soft_migrate.print_result(result)
+
+
 def run_module(module_tuple, days_old, dry_run, quiet):
     """运行单个清理模块
 
@@ -330,6 +442,27 @@ def main():
     # 列出档位
     if args.list_profiles:
         list_profiles()
+        return
+
+    # 软件缓存白名单
+    if args.list_soft:
+        list_soft_targets()
+        return
+
+    # 软件缓存体检（只读）
+    if args.soft_scan:
+        rows, unknown = soft_scan.run_scan(deep=not args.fast)
+        soft_scan.print_report(rows, unknown)
+        return
+
+    # 缓存迁移（迁移不是清理，独立于档位）
+    if args.migrate is not None:
+        if not is_admin():
+            print()
+            print("  [WARN] 未以管理员身份运行。")
+            print("  Program Files 下的项会因权限不足受阻，用户目录下的项不受影响。")
+            print()
+        run_migrate(args)
         return
 
     # 配置日志级别

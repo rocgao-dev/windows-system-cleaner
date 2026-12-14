@@ -8,6 +8,8 @@ Windows system junk cleaner — a Python CLI tool that safely removes temp files
 
 **v3.0** reworked safety: three-layer guard (junction traversal protection, protected paths, target validation) and three cleaning profiles.
 
+**v3.1** added soft-cache scan + whitelist migration (`soft_targets.py` / `soft_scan.py` / `soft_migrate.py`). Cleaning frees space by deleting; migration frees it by moving. They are separate paths and deliberately not merged into profiles — migration **moves files**, which is a different risk class.
+
 ## Common commands
 
 ```bash
@@ -33,6 +35,15 @@ python cleaner.py --skip recycle,dism
 # Inspect
 python cleaner.py --list-profiles         # three profiles + guard status
 python cleaner.py --list-modules          # all registered modules
+python cleaner.py --list-soft             # soft-cache whitelist (21 entries)
+
+# Soft-cache scan / migration (READ the whitelist before touching these)
+python cleaner.py --soft-scan             # read-only, full (walks AppData, 1-3 min)
+python cleaner.py --soft-scan --fast      # read-only, whitelist only
+python cleaner.py --migrate               # plan only, no action
+python cleaner.py --migrate doubao --dry-run   # preview one
+python cleaner.py --migrate pip,npm       # config class (sets user env vars)
+python cleaner.py --migrate doubao,wechat # junction class (asks for MOVE)
 
 # Save report
 python cleaner.py --report report.txt
@@ -56,9 +67,12 @@ python -m pytest tests/ -q
 ```
 cleaner.py              # CLI entry — arg parsing, profile expansion, module dispatch, report
 cleaner/
-├── __init__.py          # Package init, version 3.0.0
+├── __init__.py          # Package init, version 3.1.0
 ├── safety.py            # ★ Guard: is_reparse_point (kernel32), protected paths, check_target
 ├── profiles.py          # ★ SAFE / STANDARD / DEEP module sets + PROFILES metadata
+├── soft_targets.py      # ★ Soft-cache whitelist — 21 entries × 4 strategies
+├── soft_scan.py         # ★ Read-only audit: size without crossing junctions, shows link targets
+├── soft_migrate.py      # ★ Whitelist migration: env vars / junctions, with rollback
 ├── utils.py             # Shared utils + Colors + clean_module decorator + log rotation
 ├── report.py            # CleanupReport + display-width-aware table + top-N ranking
 ├── temp_files.py        # clean_windows_temp, clean_user_temp, clean_prefetch
@@ -74,7 +88,8 @@ cleaner/
 └── download_migrate.py  # Downloads folder → D:
 tests/
 ├── test_utils.py        # 13 unit tests for utils.py
-└── test_safety.py       # 24 unit tests for guard + profiles
+├── test_safety.py       # 24 unit tests for guard + profiles
+└── test_soft.py         # 26 unit tests for scan + migration boundaries
 ```
 
 ## Module pattern
@@ -111,6 +126,16 @@ Profile membership rule: put it in `SAFE_MODULES` only if deleting it **cannot c
 - **DISM progress**: `_run_dism_with_progress()` parses stdout for a live `[==== xx% ====]` bar.
 - **Color output**: `Colors` class auto-enables Windows 10+ ANSI via `SetConsoleMode`.
 - **run.bat encoding**: saved as **GBK (936)** with `chcp 936`, because cmd.exe parses batch files with the console code page — a UTF-8 .bat renders Chinese menu text as 锟斤拷 mojibake.
+
+### Soft-cache migration (v3.1)
+
+- **Whitelist, never discovery**, for *writes*: `soft_targets.TARGETS` is the only source of paths the tool may move. `soft_scan.discover_unknown()` may *report* big dirs outside the whitelist but can never act on them. Rationale: `AppData\Local\Doubao` holds both program modules and chat data; `Chrome\User Data` holds bookmarks and passwords. Guessing from directory names gets it wrong.
+- **Four strategies**: `config` (tool writes a user env var), `junction` (tool builds a directory junction, needs `MOVE` confirmation), `official` (guidance only — Steam / Docker / Adobe / WeChat chat files), `never` (bookmark stores, program bodies, WindowsApps — never migratable). `test_soft.py` asserts `never`/`official` never appear in `migratable()`.
+- **Size counting must not cross junctions** (`soft_scan.dir_size_no_reparse`): a C→D junction counted by following it would report D:'s data as C: usage and invert the whole conclusion.
+- **Migration order is copy → verify count → rename source → create junction → delete old**: never delete-first. Any step failing triggers a rollback to the pre-run state; the original dir is renamed (`*_old`), not deleted, until the junction is proven created.
+- **Three pre-checks** before any move: related process not running (locked files produce incomplete snapshots), target drive has ≥1.05× + 1GB free, source is not already a junction.
+- **Env var broadcast**: `set_user_env` writes `HKCU\Environment` then broadcasts `WM_SETTINGCHANGE`; only newly started processes pick it up.
+- **No "move installed program" feature, ever**: an installed app is five coupled things (program dir, `Uninstall` key, service `ImagePath`, COM `InprocServer32`, shortcuts/tasks). Moving only the directory breaks the other four. The only reliable path is uninstall + reinstall to the target drive — a human decision, not automation.
 
 ## Scheduled task
 

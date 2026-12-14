@@ -2,7 +2,7 @@
 REM 本文件以 GBK(936) 编码保存，勿用 UTF-8 另存，否则中文菜单会乱码
 chcp 936 >nul 2>&1
 setlocal EnableExtensions
-title Windows 系统清理工具 v3.0
+title Windows 系统清理工具 v3.1
 
 REM ============================================================
 REM  自动提权：非管理员时以管理员身份重启本脚本（保留原有参数）
@@ -57,7 +57,7 @@ if /i "%~1"=="deep" goto RUN_DEEP
 :MENU
 cls
 echo ============================================================
-echo   Windows 系统清理工具 v3.0
+echo   Windows 系统清理工具 v3.1
 echo ============================================================
 echo.
 echo    [1] 一键清理          安全档：临时文件/浏览器缓存/回收站
@@ -68,6 +68,9 @@ echo    [4] 预览能清多少      只统计，不删除任何文件
 echo    [5] 清理项目清单      查看三档各含哪些模块
 echo    [6] 迁移下载目录到 D 盘
 echo.
+echo    [7] 软件缓存体检      看各软件缓存在哪、多大、能不能搬（只读）
+echo    [8] 缓存迁移到 D 盘    按白名单搬：改环境变量 / 目录联接
+echo.
 echo    [0] 退出
 echo.
 echo ============================================================
@@ -75,7 +78,7 @@ echo    安全护栏：联接穿透防护 / 系统与个人目录保护 / 1 天时间阈值
 echo ============================================================
 echo.
 set "choice="
-set /p choice="请选择 [0-6]: "
+set /p choice="请选择 [0-8]: "
 
 if "%choice%"=="1" goto RUN_SAFE
 if "%choice%"=="2" goto RUN_STANDARD
@@ -83,6 +86,8 @@ if "%choice%"=="3" goto RUN_DEEP
 if "%choice%"=="4" goto RUN_PREVIEW
 if "%choice%"=="5" goto LIST_ALL
 if "%choice%"=="6" goto DL_MIGRATE
+if "%choice%"=="7" goto SOFT_SCAN
+if "%choice%"=="8" goto SOFT_MIGRATE
 if "%choice%"=="0" goto END
 echo.
 echo   无效选择，请重试
@@ -205,6 +210,50 @@ echo.
 "%PY%" cleaner.py --only dl_migrate --no-confirm
 echo.
 echo   提示：请重新打开"此电脑"或资源管理器查看新的下载路径。
+echo.
+pause
+goto MENU
+
+REM ============================================================
+REM  7. 软件缓存体检（只读，不动任何文件）
+REM ============================================================
+:SOFT_SCAN
+cls
+echo.
+echo   软件缓存体检：只读，不修改任何文件。
+echo   先扫白名单目录，再扫 AppData 下的大目录，约需 1-3 分钟。
+echo.
+set "ok="
+set /p ok="开始体检？(Y/N): "
+if /i not "%ok%"=="Y" goto MENU
+echo.
+"%PY%" cleaner.py --soft-scan
+echo.
+pause
+goto MENU
+
+REM ============================================================
+REM  8. 缓存迁移到 D 盘（白名单，先出计划再确认）
+REM ============================================================
+:SOFT_MIGRATE
+cls
+echo.
+echo   按白名单把软件缓存搬到 D 盘，两种手法：
+echo     改环境变量  软件官方支持，最安全
+echo     目录联接    应用无感知，文件实际落在 D 盘
+echo.
+echo   程序会先列出计划（含体积、前置检查结果），不会直接动手。
+echo.
+"%PY%" cleaner.py --migrate --migrate-root "D:\AppData"
+echo.
+echo   若要执行，输入要迁移的 key，逗号分隔（如 pip,doubao,wechat）
+echo   直接回车返回菜单。
+echo.
+set "keys="
+set /p keys="迁移哪些？: "
+if "%keys%"=="" goto MENU
+echo.
+"%PY%" cleaner.py --migrate "%keys%" --migrate-root "D:\AppData"
 echo.
 pause
 goto MENU
